@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Observatoire des EEE en Mauricie</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- OpenLayers (CDN) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@v10.2.1/ol.css">
+  <script src="https://cdn.jsdelivr.net/npm/ol@v10.2.1/dist/ol.js"></script>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+    #carte { position: absolute; inset: 0; }
+    #panneau {
+      position: absolute; top: 10px; right: 10px; z-index: 10;
+      background: rgba(255,255,255,0.95); padding: 12px 14px; border-radius: 6px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.3); width: 250px; font-size: 14px;
+      max-height: calc(100% - 40px); overflow-y: auto;
+    }
+    #panneau h1 { font-size: 16px; margin: 0 0 8px; }
+    #panneau h2 { font-size: 13px; margin: 12px 0 4px; color: #333; }
+    #panneau label { display: block; margin: 4px 0; cursor: pointer; }
+    .pastille { display: inline-block; width: 11px; height: 11px; border-radius: 50%;
+                margin-right: 6px; border: 1px solid #fff; box-shadow: 0 0 0 1px #888; }
+    .carre { display: inline-block; width: 14px; height: 11px; margin-right: 6px; border: 1px solid #888; }
+    #legende-wms img { margin-top: 4px; max-width: 100%; }
+    #source { font-size: 11px; color: #555; margin-top: 10px; }
+    #curseur-annee { width: 100%; }
+    #etiquette-annee { font-weight: bold; }
+    .note { font-size: 11px; color: #666; margin-top: 4px; }
+    .bouton { font-size: 13px; padding: 4px 8px; margin: 2px 4px 2px 0; cursor: pointer;
+              border: 1px solid #888; border-radius: 4px; background: #f4f4f4; }
+    .bouton.actif { background: #0072B2; color: #fff; border-color: #0072B2; }
+    #resultats-zone table { border-collapse: collapse; margin-top: 4px; }
+    #resultats-zone td { padding: 1px 6px 1px 0; }
+    /* Fenêtre d'information (popup) */
+    #popup {
+      position: absolute; background: #fff; padding: 8px 10px; border-radius: 6px;
+      box-shadow: 0 1px 5px rgba(0,0,0,0.35); font-size: 13px; min-width: 190px;
+      bottom: 12px; left: -50px;
+    }
+    #popup:after { content: ""; position: absolute; top: 100%; left: 42px;
+                   border: 8px solid transparent; border-top-color: #fff; }
+    #popup-fermer { position: absolute; top: 2px; right: 6px; cursor: pointer; color: #888; }
+    #popup table { border-collapse: collapse; }
+    #popup td { padding: 1px 6px 1px 0; vertical-align: top; }
+    #popup td:first-child { color: #666; }
+  </style>
+</head>
+<body>
+  <div id="carte"></div>
+
+  <div id="panneau">
+    <h1>EEE en Mauricie</h1>
+
+    <h2>Couches</h2>
+    <label><input type="checkbox" id="chk-observations" checked> Observations nettoyées</label>
+    <label><input type="checkbox" id="chk-municipalites" checked> Densité par municipalité</label>
+    <label><input type="checkbox" id="chk-chaleur"> Points chauds (carte de chaleur)</label>
+    <label><input type="checkbox" id="chk-sentinelle"> Sentinelle (MELCCFP, WMS)</label>
+
+    <h2>Espèces</h2>
+    <div id="legende-especes"></div>
+
+    <h2>Période : <span id="etiquette-annee"></span></h2>
+    <input type="range" id="curseur-annee" min="1999" max="2025" step="1" value="2025">
+    <label><input type="checkbox" id="chk-cumul" checked> Cumulatif (jusqu'à l'année choisie)</label>
+    <div class="note">Le nombre d'observations dépend fortement de l'effort de signalement
+      (campagnes d'inventaire en 2015, 2017 et 2019). « Avant 2000 » regroupe les observations anciennes.</div>
+    <div id="compteur" class="note"></div>
+
+    <h2>Analyse d'une zone</h2>
+    <button id="btn-dessiner" class="bouton">Dessiner une zone</button>
+    <button id="btn-effacer" class="bouton">Effacer</button>
+    <div class="note">Clique pour placer les sommets, double-clique pour terminer.
+      Le calcul respecte les filtres d'espèces et de période.</div>
+    <div id="resultats-zone"></div>
+
+    <h2>Observations par km²</h2>
+    <div id="legende-densite">Chargement…</div>
+
+    <div id="legende-wms"></div>
+
+    <div id="source">
+      Données : Flore exotique envahissante et Sentinelle, MELCCFP (CC-BY 4.0) ;
+      découpages administratifs, gouvernement du Québec. Fond : © OpenStreetMap.
+      Les signalements sont volontaires et non exhaustifs.
+    </div>
+  </div>
+
+  <div id="popup"><span id="popup-fermer">✕</span><div id="popup-contenu"></div></div>
+
+  <script>
+    // ==================================================================
+    // 0. Paramètres
+    // ==================================================================
+    // Couleurs des espèces (palette Okabe-Ito, lisible par les daltoniens)
+    const COULEURS_ESPECES = {
+      "Roseau commun":     "#E69F00",
+      "Renouée du Japon":  "#D55E00",
+      "Nerprun bourdaine": "#0072B2",
+      "Salicaire commune": "#CC79A7"
+    };
+    const COULEUR_AUTRES = "#9a9a9a";
+
+    // Palette séquentielle pour la densité (jaune pâle -> rouge foncé, 5 classes)
+    const COULEURS_DENSITE = ["#ffffb2", "#fecc5c", "#fd8d3c", "#f03b20", "#bd0026"];
+
+    // ==================================================================
+    // 1. Fond de carte OpenStreetMap
+    // ==================================================================
+    const fondOSM = new ol.layer.Tile({ source: new ol.source.OSM() });
+
+    // ==================================================================
+    // 2. Couche WMS Sentinelle (service officiel du MELCCFP)
+    // ==================================================================
+    const sentinelle = new ol.layer.Image({
+      source: new ol.source.ImageWMS({
+        url: "https://geo.environnement.gouv.qc.ca/donnees/services/Biodiversite/EEE/MapServer/WMSServer",
+        params: { LAYERS: "Sentinelle_-_Espèces_exotiques_envahissantes2845",
+                  FORMAT: "image/png", TRANSPARENT: true, VERSION: "1.3.0" },
+        ratio: 1
+      }),
+      opacity: 0.9,
+      visible: false        // masquée au départ : nos propres couches passent devant
+    });
+
+    // ==================================================================
+    // 3. Municipalités : carte choroplèthe de la densité d'observations
+    //    Les seuils des classes (quantiles) sont calculés après le chargement.
+    // ==================================================================
+    let seuils = [];   // rempli quand les données sont chargées
+
+    function classeDensite(valeur) {
+      if (valeur === null || valeur === undefined) return -1;
+      let i = 0;
+      while (i < seuils.length && valeur > seuils[i]) i++;
+      return Math.min(i, COULEURS_DENSITE.length - 1);
+    }
+
+    function styleMunicipalite(feature) {
+      const c = classeDensite(feature.get("obs_par_km2"));
+      const remplissage = c < 0 ? "rgba(220,220,220,0.3)" : COULEURS_DENSITE[c];
+      return new ol.style.Style({
+        fill: new ol.style.Fill({ color: remplissage }),
+        stroke: new ol.style.Stroke({ color: "#555", width: 0.6 })
+      });
+    }
+
+    const sourceMunicipalites = new ol.source.Vector({
+      url: "data/municipalites.geojson",
+      format: new ol.format.GeoJSON()      // EPSG:4326 -> projection de la carte
+    });
+    const municipalites = new ol.layer.Vector({
+      source: sourceMunicipalites,
+      style: styleMunicipalite,
+      opacity: 0.65
+    });
+
+    // Calcul des seuils (quantiles) une fois les municipalités chargées
+    sourceMunicipalites.on("featuresloadend", () => {
+      const valeurs = sourceMunicipalites.getFeatures()
+        .map(f => f.get("obs_par_km2"))
+        .filter(v => v !== null && v !== undefined && v > 0)
+        .sort((a, b) => a - b);
+      if (valeurs.length === 0) return;
+      seuils = [0.2, 0.4, 0.6, 0.8].map(q => valeurs[Math.floor(q * (valeurs.length - 1))]);
+      municipalites.changed();   // redessine avec les nouveaux seuils
+      afficherLegendeDensite(valeurs[valeurs.length - 1]);
+    });
+
+    function afficherLegendeDensite(max) {
+      const bornes = [0, ...seuils, max];
+      let html = "";
+      for (let i = 0; i < COULEURS_DENSITE.length; i++) {
+        html += `<div><span class="carre" style="background:${COULEURS_DENSITE[i]}"></span>` +
+                `${bornes[i].toFixed(2)} – ${bornes[i + 1].toFixed(2)}</div>`;
+      }
+      html += `<div><span class="carre" style="background:rgba(220,220,220,0.6)"></span>Aucune observation</div>`;
+      document.getElementById("legende-densite").innerHTML = html;
+    }
+
+    // ==================================================================
+    // 4. Observations : points colorés par espèce
+    // ==================================================================
+    const cacheStyles = {};   // on réutilise les styles (plus rapide)
+
+    // Filtres (mis à jour par les cases à cocher et le curseur)
+    const filtres = {
+      especes: new Set([...Object.keys(COULEURS_ESPECES), "autres"]),
+      annee: 2025,       // 1999 = « avant 2000 »
+      cumul: true
+    };
+
+    function anneeAffichee(a) {
+      if (a === null || a === undefined) return null;
+      return a < 2000 ? 1999 : a;     // les observations anciennes sont regroupées
+    }
+
+    function estVisible(feature) {
+      const espece = feature.get("nom_francais");
+      const cle = espece in COULEURS_ESPECES ? espece : "autres";
+      if (!filtres.especes.has(cle)) return false;
+      const a = anneeAffichee(feature.get("annee"));
+      if (a === null) return filtres.cumul;        // année inconnue : seulement en mode cumulatif
+      return filtres.cumul ? a <= filtres.annee : a === filtres.annee;
+    }
+
+    function styleObservation(feature) {
+      if (!estVisible(feature)) return null;      // entité masquée
+      const espece = feature.get("nom_francais");
+      const cible = espece in COULEURS_ESPECES;
+      const cle = cible ? espece : "autres";
+      if (!cacheStyles[cle]) {
+        cacheStyles[cle] = new ol.style.Style({
+          image: new ol.style.Circle({
+            radius: cible ? 5 : 3,
+            fill: new ol.style.Fill({ color: cible ? COULEURS_ESPECES[espece] : COULEUR_AUTRES }),
+            stroke: new ol.style.Stroke({ color: "#fff", width: 1 })
+          }),
+          zIndex: cible ? 2 : 1   // espèces retenues dessinées par-dessus
+        });
+      }
+      return cacheStyles[cle];
+    }
+
+    const sourceObservations = new ol.source.Vector({
+      url: "data/observations.geojson",
+      format: new ol.format.GeoJSON()
+    });
+    const observations = new ol.layer.Vector({
+      source: sourceObservations,
+      style: styleObservation
+    });
+
+    // Légende des espèces
+    // Légende des espèces = cases à cocher pour filtrer
+    let legendeEsp = "";
+    const entrees = [...Object.entries(COULEURS_ESPECES), ["autres", COULEUR_AUTRES]];
+    for (const [nom, couleur] of entrees) {
+      const libelle = nom === "autres" ? "Autres espèces" : nom;
+      legendeEsp += `<label><input type="checkbox" class="chk-espece" value="${nom}" checked>` +
+                    `<span class="pastille" style="background:${couleur}"></span>${libelle}</label>`;
+    }
+    document.getElementById("legende-especes").innerHTML = legendeEsp;
+
+    // ==================================================================
+    // 5. La carte, centrée sur la Mauricie
+    // ==================================================================
+    const popupElement = document.getElementById("popup");
+    const popup = new ol.Overlay({
+      element: popupElement,
+      positioning: "bottom-center",
+      autoPan: { animation: { duration: 250 } }
+    });
+
+    const carte = new ol.Map({
+      target: "carte",
+      layers: [fondOSM, municipalites, sentinelle, observations],   // ordre = de dessous à dessus
+      overlays: [popup],
+      view: new ol.View({
+        center: ol.proj.fromLonLat([-72.7, 46.6]),
+        zoom: 8
+      })
+    });
+
+    // ==================================================================
+    // 6. Fenêtre d'information au clic
+    // ==================================================================
+    // Nom de la municipalité : on cherche le premier champ plausible
+    const CHAMPS_NOM_MUN = ["mus_nm_mun", "nom_mun", "nom", "municipalite", "mun_nm"];
+    function nomMunicipalite(f) {
+      for (const c of CHAMPS_NOM_MUN) if (f.get(c)) return f.get(c);
+      return "Municipalité";
+    }
+
+    function ligne(etiquette, valeur) {
+      if (valeur === null || valeur === undefined || valeur === "") return "";
+      return `<tr><td>${etiquette}</td><td><b>${valeur}</b></td></tr>`;
+    }
+
+    carte.on("singleclick", (evt) => {
+      let html = null;
+      // Priorité aux observations (couche du dessus), puis aux municipalités
+      carte.forEachFeatureAtPixel(evt.pixel, (f, couche) => {
+        if (couche === observations && estVisible(f)) {
+          html = `<table>` +
+            ligne("Espèce", f.get("nom_francais")) +
+            ligne("Nom latin", `<i>${f.get("nom_latin") || ""}</i>`) +
+            ligne("Année", f.get("annee")) +
+            ligne("Municipalité", f.get("municipalite")) +
+            ligne("Précision", f.get("precision")) +
+            `</table>`;
+          return true;   // arrête la recherche
+        }
+        if (couche === municipalites && html === null) {
+          html = `<b>${nomMunicipalite(f)}</b><table>` +
+            ligne("Observations", f.get("nb_obs")) +
+            ligne("Espèces", f.get("nb_especes")) +
+            ligne("Obs. par km²", f.get("obs_par_km2")) +
+            ligne("Roseau commun", f.get("nb_roseau")) +
+            ligne("Renouée du Japon", f.get("nb_renouee")) +
+            ligne("Nerprun bourdaine", f.get("nb_nerprun")) +
+            ligne("Salicaire commune", f.get("nb_salicaire")) +
+            `</table>`;
+        }
+      }, { hitTolerance: 4 });
+
+      if (html) {
+        document.getElementById("popup-contenu").innerHTML = html;
+        popup.setPosition(evt.coordinate);
+      } else {
+        popup.setPosition(undefined);
+      }
+    });
+
+    document.getElementById("popup-fermer").addEventListener("click", () => popup.setPosition(undefined));
+
+    // Curseur en forme de main au survol d'une entité
+    carte.on("pointermove", (evt) => {
+      const survol = carte.hasFeatureAtPixel(evt.pixel, {
+        layerFilter: c => c === observations || c === municipalites, hitTolerance: 4 });
+      carte.getTargetElement().style.cursor = survol ? "pointer" : "";
+    });
+
+    // ==================================================================
+    // 7. Cases à cocher
+    // ==================================================================
+    function relierCase(id, couche, apres) {
+      document.getElementById(id).addEventListener("change", (e) => {
+        couche.setVisible(e.target.checked);
+        if (apres) apres(e.target.checked);
+      });
+    }
+    relierCase("chk-observations", observations);
+    relierCase("chk-municipalites", municipalites);
+    relierCase("chk-sentinelle", sentinelle, (visible) => {
+      document.getElementById("legende-wms").style.display = visible ? "block" : "none";
+    });
+
+    // ==================================================================
+    // 8. Filtres : espèces et curseur temporel
+    // ==================================================================
+    const curseur = document.getElementById("curseur-annee");
+
+    function mettreAJourFiltres() {
+      filtres.annee = parseInt(curseur.value, 10);
+      filtres.cumul = document.getElementById("chk-cumul").checked;
+      const etiquette = filtres.annee === 1999 ? "avant 2000" : String(filtres.annee);
+      document.getElementById("etiquette-annee").textContent =
+        filtres.cumul ? `jusqu'à ${etiquette}` : etiquette;
+      observations.changed();                   // redessine avec les filtres
+      popup.setPosition(undefined);
+      // Compteur des observations visibles
+      const n = sourceObservations.getFeatures().filter(estVisible).length;
+      document.getElementById("compteur").textContent = `${n} observation(s) affichée(s)`;
+    }
+
+    document.querySelectorAll(".chk-espece").forEach(chk => {
+      chk.addEventListener("change", () => {
+        if (chk.checked) filtres.especes.add(chk.value); else filtres.especes.delete(chk.value);
+        mettreAJourFiltres();
+      });
+    });
+    curseur.addEventListener("input", mettreAJourFiltres);
+    document.getElementById("chk-cumul").addEventListener("change", mettreAJourFiltres);
+
+    // Ajuste la fin du curseur à la dernière année présente dans les données
+    sourceObservations.on("featuresloadend", () => {
+      const annees = sourceObservations.getFeatures().map(f => f.get("annee")).filter(a => a);
+      if (annees.length) {
+        const max = Math.max(...annees);
+        curseur.max = max;
+        curseur.value = max;
+      }
+      mettreAJourFiltres();
+    });
+    mettreAJourFiltres();
+
+    // ==================================================================
+    // 9. Outil de dessin et statistiques de zone
+    // ==================================================================
+    const sourceZone = new ol.source.Vector();
+    const coucheZone = new ol.layer.Vector({
+      source: sourceZone,
+      style: new ol.style.Style({
+        fill: new ol.style.Fill({ color: "rgba(0,114,178,0.12)" }),
+        stroke: new ol.style.Stroke({ color: "#0072B2", width: 2, lineDash: [6, 4] })
+      })
+    });
+    carte.addLayer(coucheZone);
+
+    let dessin = null;   // interaction de dessin active (ou null)
+    const btnDessiner = document.getElementById("btn-dessiner");
+
+    function arreterDessin() {
+      if (dessin) carte.removeInteraction(dessin);
+      dessin = null;
+      btnDessiner.classList.remove("actif");
+    }
+
+    function calculerZone(polygone) {
+      // Observations visibles (selon les filtres) situées dans le polygone
+      const dedans = sourceObservations.getFeatures().filter(f =>
+        estVisible(f) && polygone.intersectsCoordinate(f.getGeometry().getCoordinates()));
+
+      const parEspece = {};
+      dedans.forEach(f => {
+        const e = f.get("nom_francais") || "Inconnue";
+        parEspece[e] = (parEspece[e] || 0) + 1;
+      });
+
+      const superficieKm2 = ol.sphere.getArea(polygone) / 1e6;   // superficie géodésique
+      const lignes = Object.entries(parEspece)
+        .sort((a, b) => b[1] - a[1])
+        .map(([e, n]) => `<tr><td>${e}</td><td><b>${n}</b></td></tr>`)
+        .join("");
+
+      document.getElementById("resultats-zone").innerHTML =
+        `<div class="note">Superficie : <b>${superficieKm2.toFixed(1)} km²</b></div>` +
+        `<div class="note">Observations : <b>${dedans.length}</b> · Espèces : <b>${Object.keys(parEspece).length}</b>` +
+        (superficieKm2 > 0 ? ` · Densité : <b>${(dedans.length / superficieKm2).toFixed(2)}</b> obs./km²` : "") +
+        `</div>` + (lignes ? `<table>${lignes}</table>` : "");
+    }
+
+    btnDessiner.addEventListener("click", () => {
+      if (dessin) { arreterDessin(); return; }        // second clic = annuler
+      sourceZone.clear();
+      document.getElementById("resultats-zone").innerHTML = "";
+      popup.setPosition(undefined);
+      dessin = new ol.interaction.Draw({ source: sourceZone, type: "Polygon" });
+      dessin.on("drawend", (evt) => {
+        calculerZone(evt.feature.getGeometry());
+        // on arrête après un polygone (setTimeout : laisse le double-clic se terminer)
+        setTimeout(arreterDessin, 0);
+      });
+      carte.addInteraction(dessin);
+      btnDessiner.classList.add("actif");
+    });
+
+    document.getElementById("btn-effacer").addEventListener("click", () => {
+      arreterDessin();
+      sourceZone.clear();
+      document.getElementById("resultats-zone").innerHTML = "";
+    });
+
+    // Recalcule la zone quand les filtres changent
+    function recalculerZone() {
+      const f = sourceZone.getFeatures()[0];
+      if (f) calculerZone(f.getGeometry());
+    }
+    document.querySelectorAll(".chk-espece").forEach(chk => chk.addEventListener("change", recalculerZone));
+    curseur.addEventListener("input", recalculerZone);
+    document.getElementById("chk-cumul").addEventListener("change", recalculerZone);
+
+    // Pas de fenêtre d'information pendant le dessin
+    carte.on("singleclick", () => { if (dessin) popup.setPosition(undefined); });
+
+    // ==================================================================
+    // 10. Points chauds : carte de chaleur calculée dans le navigateur
+    //     Même principe que la tâche 6 dans QGIS (rayon de 1 500 m),
+    //     et elle suit les filtres d'espèces et de période.
+    // ==================================================================
+    const RAYON_CHALEUR_M = 1500;                 // rayon en mètres, comme dans QGIS
+    const sourceChaleur = new ol.source.Vector();
+    const chaleur = new ol.layer.Heatmap({
+      source: sourceChaleur,
+      gradient: ["#ffffb2", "#fecc5c", "#fd8d3c", "#f03b20", "#bd0026"],
+      opacity: 0.85,
+      visible: false
+    });
+    // Placée sous les points d'observation
+    carte.getLayers().insertAt(carte.getLayers().getArray().indexOf(observations), chaleur);
+
+    // Le rayon d'une heatmap OpenLayers est en pixels : on le convertit
+    // pour qu'il corresponde toujours à 1 500 m sur le terrain.
+    function ajusterRayon() {
+      const res = carte.getView().getResolution();          // mètres par pixel
+      const px = Math.max(2, Math.min(80, RAYON_CHALEUR_M / res));
+      chaleur.setRadius(px);
+      chaleur.setBlur(px);
+    }
+    carte.getView().on("change:resolution", ajusterRayon);
+    ajusterRayon();
+
+    // Ne garde que les observations visibles selon les filtres
+    function mettreAJourChaleur() {
+      sourceChaleur.clear();
+      sourceChaleur.addFeatures(sourceObservations.getFeatures().filter(estVisible));
+    }
+    sourceObservations.on("featuresloadend", mettreAJourChaleur);
+    document.querySelectorAll(".chk-espece").forEach(chk => chk.addEventListener("change", mettreAJourChaleur));
+    curseur.addEventListener("input", mettreAJourChaleur);
+    document.getElementById("chk-cumul").addEventListener("change", mettreAJourChaleur);
+    relierCase("chk-chaleur", chaleur);
+    mettreAJourChaleur();
+
+    // Légende WMS (affichée seulement quand la couche Sentinelle est visible)
+    const urlLegende = sentinelle.getSource().getLegendUrl(carte.getView().getResolution());
+    if (urlLegende) {
+      document.getElementById("legende-wms").innerHTML =
+        `<h2>Sentinelle</h2><img src="${urlLegende}" alt="Légende Sentinelle">`;
+      document.getElementById("legende-wms").style.display = "none";
+    }
+  </script>
+</body>
+</html>
