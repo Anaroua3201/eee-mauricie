@@ -44,11 +44,22 @@
     #popup table { border-collapse: collapse; }
     #popup td { padding: 1px 6px 1px 0; vertical-align: top; }
     #popup td:first-child { color: #666; }
+
+    #bascule { display: none; }
+    /* Téléphone : panneau en bas, repliable */
+    @media (max-width: 760px) {
+      #panneau { top: auto; bottom: 10px; left: 10px; right: 10px; width: auto; max-height: 45%; }
+      #panneau.ferme { display: none; }
+      #bascule { display: block; position: absolute; top: 10px; right: 10px; z-index: 11;
+                 background: #fff; border: 1px solid #999; border-radius: 6px; padding: 6px 10px;
+                 font-size: 14px; box-shadow: 0 1px 4px rgba(0,0,0,0.3); }
+    }
   </style>
 </head>
 <body>
   <div id="carte"></div>
 
+  <button id="bascule" type="button">☰ Filtres</button>
   <div id="panneau">
     <h1>EEE en Mauricie</h1>
 
@@ -502,5 +513,17 @@
       document.getElementById("legende-wms").style.display = "none";
     }
   </script>
+
+<script>
+  // Téléphone : panneau replié au départ, bouton pour l'ouvrir ou le fermer
+  (function () {
+    const p = document.getElementById("panneau"), b = document.getElementById("bascule");
+    if (window.matchMedia("(max-width: 760px)").matches) { p.classList.add("ferme"); }
+    b.addEventListener("click", () => {
+      p.classList.toggle("ferme");
+      b.textContent = p.classList.contains("ferme") ? "☰ Filtres" : "✕ Fermer";
+    });
+  })();
+</script>
 </body>
 </html>
